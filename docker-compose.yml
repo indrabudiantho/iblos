@@ -1,0 +1,37 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: iblos-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: iblos
+      POSTGRES_PASSWORD: iblos_secret
+      POSTGRES_DB: iblos_db
+      TZ: Asia/Jakarta
+    ports:
+      - "5439:5432"
+    volumes:
+      - iblos_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iblos -d iblos_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: iblos-redis
+    restart: unless-stopped
+    ports:
+      - "6380:6379"
+    volumes:
+      - iblos_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  iblos_pgdata:
+  iblos_redisdata:

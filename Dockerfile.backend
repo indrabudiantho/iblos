@@ -1,0 +1,66 @@
+# syntax=docker/dockerfile:1
+
+# ============================================================================
+# Stage 1: Build @iblos/shared, Prisma Client, and @iblos/backend
+# ============================================================================
+FROM node:22-alpine AS builder
+
+WORKDIR /app
+
+# Copy workspace manifests first for Docker layer caching
+COPY package.json package-lock.json tsconfig.base.json ./
+COPY shared/package.json ./shared/package.json
+COPY backend/package.json ./backend/package.json
+COPY frontend/package.json ./frontend/package.json
+
+# Install dependencies for shared + backend workspaces
+RUN npm ci --workspace=@iblos/shared --workspace=@iblos/backend
+
+# Copy source files
+COPY shared ./shared
+COPY backend ./backend
+
+# 1. Build shared package
+RUN npm run build --workspace=@iblos/shared
+
+# 2. Generate Prisma Client (placeholder URL only used for schema validation)
+RUN DATABASE_URL="postgresql://placeholder:placeholder@localhost:5432/placeholder" \
+    npm run db:generate --workspace=@iblos/backend
+
+# 3. Compile TypeScript backend -> backend/dist/src/server.js
+RUN npm run build --workspace=@iblos/backend
+
+# ============================================================================
+# Stage 2: Lean production runtime
+# ============================================================================
+FROM node:22-alpine AS runner
+
+WORKDIR /app
+
+ENV NODE_ENV=production
+ENV TZ=Asia/Jakarta
+ENV HOST=0.0.0.0
+ENV PORT=3001
+
+# Install tzdata for Asia/Jakarta and wget for container healthcheck
+RUN apk add --no-cache tzdata wget
+
+# Copy workspace manifests & built artifacts
+COPY --from=builder /app/package.json /app/package-lock.json ./
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/shared/package.json ./shared/package.json
+COPY --from=builder /app/shared/dist ./shared/dist
+COPY --from=builder /app/backend/package.json ./backend/package.json
+COPY --from=builder /app/backend/prisma.config.ts ./backend/prisma.config.ts
+COPY --from=builder /app/backend/prisma ./backend/prisma
+COPY --from=builder /app/backend/dist ./backend/dist
+
+# Ensure non-root execution
+USER node
+
+EXPOSE 3001
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:3001/health || exit 1
+
+CMD ["node", "backend/dist/src/server.js"]

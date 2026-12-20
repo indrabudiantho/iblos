@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1
+
+# ============================================================================
+# Stage 1: Build @iblos/shared and @iblos/frontend (Vue 3 + Vite)
+# ============================================================================
+FROM node:22-alpine AS builder
+
+WORKDIR /app
+
+# Copy workspace manifests first for Docker layer caching
+COPY package.json package-lock.json tsconfig.base.json ./
+COPY shared/package.json ./shared/package.json
+COPY backend/package.json ./backend/package.json
+COPY frontend/package.json ./frontend/package.json
+
+# Install dependencies for shared + frontend workspaces
+RUN npm ci --workspace=@iblos/shared --workspace=@iblos/frontend
+
+# Copy source files
+COPY shared ./shared
+COPY frontend ./frontend
+
+# Build shared types/schemas first, then Vue SPA -> frontend/dist
+RUN npm run build --workspace=@iblos/shared && \
+    npm run build --workspace=@iblos/frontend
+
+# ============================================================================
+# Stage 2: Serve static SPA + reverse-proxy /api/* via Caddy
+# ============================================================================
+FROM caddy:2-alpine AS runner
+
+COPY deploy/Caddyfile /etc/caddy/Caddyfile
+COPY --from=builder /app/frontend/dist /srv/frontend
+
+EXPOSE 80 443

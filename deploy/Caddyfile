@@ -1,0 +1,29 @@
+# IBLOS Reverse Proxy & Static SPA Server
+# - Leave SITE_ADDRESS unset (defaults to :80) to access via EC2 Public IP (HTTP).
+# - Set SITE_ADDRESS=los.yourdomain.com in .env.prod for automatic Let's Encrypt HTTPS.
+{$SITE_ADDRESS::80} {
+  encode zstd gzip
+
+  header {
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "strict-origin-when-cross-origin"
+    -Server
+  }
+
+  # Proxy backend API and health endpoint
+  handle /api/* {
+    reverse_proxy backend:3001
+  }
+
+  handle /health {
+    reverse_proxy backend:3001
+  }
+
+  # Serve built Vue 3 SPA with history-mode fallback
+  handle {
+    root * /srv/frontend
+    try_files {path} /index.html
+    file_server
+  }
+}

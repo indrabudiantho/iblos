@@ -1,0 +1,30 @@
+# Dependencies & build outputs
+**/node_modules
+**/dist
+backend/src/generated
+
+# Git & editor files
+.git
+.gitignore
+.vscode
+.idea
+
+# Local environment & secrets (never bake into images)
+.env
+.env.*
+backend/.env
+backend/.env.*
+frontend/.env
+frontend/.env.*
+
+# Logs & test artifacts
+*.log
+npm-debug.log*
+coverage
+
+# Docs & local compose
+docs
+docker-compose.yml
+docker-compose.prod.yml
+README.md
+GEMINI.md

@@ -1,0 +1,93 @@
+# Production / AWS EC2 Free Tier Docker Compose for IBLOS
+# Usage:
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod exec backend npm run db:migrate
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: iblos-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-iblos}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env.prod}
+      POSTGRES_DB: ${POSTGRES_DB:-iblos_db}
+      TZ: Asia/Jakarta
+    volumes:
+      - iblos_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-iblos} -d ${POSTGRES_DB:-iblos_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - iblos_internal
+
+  redis:
+    image: redis:7-alpine
+    container_name: iblos-redis
+    restart: unless-stopped
+    # BullMQ requires noeviction so queued jobs are never silently dropped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - iblos_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - iblos_internal
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: iblos-backend
+    restart: unless-stopped
+    env_file:
+      - .env.prod
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3001
+      TZ: Asia/Jakarta
+      DATABASE_URL: ${DATABASE_URL}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - iblos_internal
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: iblos-web
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - iblos_caddy_data:/data
+      - iblos_caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - iblos_internal
+
+volumes:
+  iblos_pgdata:
+  iblos_redisdata:
+  iblos_caddy_data:
+  iblos_caddy_config:
+
+networks:
+  iblos_internal:
+    driver: bridge

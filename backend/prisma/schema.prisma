@@ -1,0 +1,561 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================================================
+// 1. Organizational & Tenant Tables (docs/rbac.md)
+// ============================================================================
+
+model Tenant {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code      String   @unique @db.VarChar(64)
+  name      String   @db.VarChar(128)
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  branches         Branch[]
+  userRoles        UserRole[]
+  approvalRequests ApprovalRequest[]
+  products         Product[]
+
+  @@map("tenants")
+}
+
+model Branch {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  parentBranchId String?  @map("parent_branch_id") @db.Uuid
+  code           String   @db.VarChar(32)
+  name           String   @db.VarChar(128)
+  branchType     String   @default("BRANCH") @map("branch_type") @db.VarChar(32)
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  tenant           Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  parentBranch     Branch?           @relation("BranchHierarchy", fields: [parentBranchId], references: [id])
+  childBranches    Branch[]          @relation("BranchHierarchy")
+  userRoles        UserRole[]
+  approvalRequests ApprovalRequest[]
+
+  @@unique([tenantId, code])
+  @@map("branches")
+}
+
+// ============================================================================
+// 2. Core Identity & RBAC Tables
+// ============================================================================
+
+model User {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email        String   @unique @db.VarChar(255)
+  fullName     String   @map("full_name") @db.VarChar(128)
+  passwordHash String   @map("password_hash") @db.Text
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  userRoles       UserRole[]
+  madeRequests    ApprovalRequest[] @relation("ApprovalMaker")
+  checkedRequests ApprovalRequest[] @relation("ApprovalChecker")
+  approvalLogs    ApprovalLog[]
+
+  @@map("users")
+}
+
+model Role {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code        String   @unique @db.VarChar(64)
+  name        String   @db.VarChar(128)
+  description String?  @db.Text
+  scopeLevel  String   @default("BRANCH") @map("scope_level") @db.VarChar(16)
+  isSystem    Boolean  @default(false) @map("is_system")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  rolePermissions RolePermission[]
+  userRoles       UserRole[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code        String   @unique @db.VarChar(128)
+  module      String   @db.VarChar(64)
+  action      String   @db.VarChar(32)
+  description String?  @db.Text
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  rolePermissions RolePermission[]
+  menuPermissions MenuPermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String   @map("role_id") @db.Uuid
+  permissionId String   @map("permission_id") @db.Uuid
+  grantedAt    DateTime @default(now()) @map("granted_at") @db.Timestamptz()
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId], map: "idx_role_permissions_perm")
+  @@map("role_permissions")
+}
+
+model UserRole {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId     String   @map("user_id") @db.Uuid
+  roleId     String   @map("role_id") @db.Uuid
+  tenantId   String?  @map("tenant_id") @db.Uuid
+  branchId   String?  @map("branch_id") @db.Uuid
+  assignedAt DateTime @default(now()) @map("assigned_at") @db.Timestamptz()
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role    @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@index([userId, tenantId, branchId], map: "idx_user_roles_user_scope")
+  @@map("user_roles")
+}
+
+// ============================================================================
+// 3. Dynamic Menu & Navigation Tables
+// ============================================================================
+
+model Menu {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  parentId  String?  @map("parent_id") @db.Uuid
+  code      String   @unique @db.VarChar(64)
+  title     String   @db.VarChar(128)
+  routePath String?  @map("route_path") @db.VarChar(255)
+  icon      String?  @db.VarChar(64)
+  sortOrder Int      @default(0) @map("sort_order")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  parent          Menu?            @relation("MenuHierarchy", fields: [parentId], references: [id], onDelete: Cascade)
+  children        Menu[]           @relation("MenuHierarchy")
+  menuPermissions MenuPermission[]
+
+  @@map("menus")
+}
+
+model MenuPermission {
+  menuId       String @map("menu_id") @db.Uuid
+  permissionId String @map("permission_id") @db.Uuid
+
+  menu       Menu       @relation(fields: [menuId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([menuId, permissionId])
+  @@map("menu_permissions")
+}
+
+// ============================================================================
+// 4. Maker-Checker Approval Workflow Tables
+// ============================================================================
+
+model ApprovalRequest {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String?   @map("tenant_id") @db.Uuid
+  branchId        String?   @map("branch_id") @db.Uuid
+  module          String    @default("RBAC") @db.VarChar(64)
+  entityType      String    @map("entity_type") @db.VarChar(64)
+  entityId        String?   @map("entity_id") @db.Uuid
+  actionType      String    @map("action_type") @db.VarChar(16)
+  beforeSnapshot  Json?     @map("before_snapshot") @db.JsonB
+  proposedPayload Json      @map("proposed_payload") @db.JsonB
+  status          String    @default("PENDING") @db.VarChar(16)
+  makerId         String    @map("maker_id") @db.Uuid
+  makerRemarks    String?   @map("maker_remarks") @db.Text
+  submittedAt     DateTime  @default(now()) @map("submitted_at") @db.Timestamptz()
+  checkerId       String?   @map("checker_id") @db.Uuid
+  checkerRemarks  String?   @map("checker_remarks") @db.Text
+  reviewedAt      DateTime? @map("reviewed_at") @db.Timestamptz()
+  expiresAt       DateTime? @map("expires_at") @db.Timestamptz()
+
+  tenant  Tenant?       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  branch  Branch?       @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  maker   User          @relation("ApprovalMaker", fields: [makerId], references: [id])
+  checker User?         @relation("ApprovalChecker", fields: [checkerId], references: [id])
+  logs    ApprovalLog[]
+
+  @@map("approval_requests")
+}
+
+model ApprovalLog {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestId String   @map("request_id") @db.Uuid
+  actorId   String   @map("actor_id") @db.Uuid
+  action    String   @db.VarChar(16)
+  remarks   String?  @db.Text
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  request ApprovalRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  actor   User            @relation(fields: [actorId], references: [id])
+
+  @@index([requestId, createdAt], map: "idx_approval_logs_request")
+  @@map("approval_logs")
+}
+
+// ============================================================================
+// 5. KUR PMI (Pre-Departure Loan) Originating System Tables
+// ============================================================================
+
+enum Gender {
+  MALE
+  FEMALE
+}
+
+enum MaritalStatus {
+  SINGLE
+  MARRIED
+  DIVORCED
+  WIDOWED
+}
+
+enum JobSector {
+  FORMAL
+  INFORMAL
+}
+
+enum EmergencyRelation {
+  SPOUSE
+  PARENT
+  SIBLING
+  CHILD
+}
+
+enum DocumentType {
+  E_KTP
+  KK
+  MARRIAGE_CERT
+  DIVORCE_CERT
+  SPOUSE_DEATH_CERT
+  SPOUSE_E_KTP
+  NPWP
+  PASSPORT
+  WORK_VISA
+  PLACEMENT_CONTRACT
+  JOB_CONTRACT
+  MEDICAL_CERT
+  COMPETENCY_CERT
+  BP3MI_RECOMMENDATION
+  BPJS_TK_POLICY
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  EXPIRED
+}
+
+enum CostCategory {
+  MEDICAL_CHECKUP
+  TRAINING_CERTIFICATION
+  PASSPORT_VISA
+  AIRFARE_TICKET
+  INSURANCE_BPJS
+  AGENCY_SERVICE_FEE
+  OTHER
+}
+
+enum LoanApplicationStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW_SLIK
+  RAC_APPROVED
+  RAC_REJECTED
+  DISBURSED
+}
+
+model P3miAgency {
+  id             String          @id @default(uuid()) @db.Uuid
+  licenseNumber  String          @unique @map("license_number") @db.VarChar(100)
+  companyName    String          @map("company_name") @db.VarChar(150)
+  isBlacklisted  Boolean         @default(false) @map("is_blacklisted")
+  migrantWorkers MigrantWorker[]
+  createdAt      DateTime        @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime        @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@map("p3mi_agencies")
+}
+
+model LoanApplication {
+  id                   String                 @id @default(uuid()) @db.Uuid
+  applicationNumber    String                 @unique @map("application_number") @db.VarChar(50)
+  productVersionId     String?                @map("product_version_id") @db.Uuid
+  status               LoanApplicationStatus  @default(DRAFT)
+  requestedLoanAmount  Decimal                @map("requested_loan_amount") @db.Decimal(18, 2)
+  requestedTenorMonths Int                    @map("requested_tenor_months")
+  interestRateAnnual   Decimal                @default(6.00) @map("interest_rate_annual") @db.Decimal(5, 2)
+  productVersion       ProductVersion?        @relation(fields: [productVersionId], references: [id], onDelete: Restrict)
+  migrantWorker        MigrantWorker?
+  statusLogs           ApplicationStatusLog[]
+  createdAt            DateTime               @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt            DateTime               @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@index([productVersionId], map: "idx_loan_applications_product_version")
+  @@map("loan_applications")
+}
+
+model ApplicationStatusLog {
+  id                String                 @id @default(uuid()) @db.Uuid
+  loanApplicationId String                 @map("loan_application_id") @db.Uuid
+  fromStatus        LoanApplicationStatus? @map("from_status")
+  toStatus          LoanApplicationStatus  @map("to_status")
+  actorId           String?                @map("actor_id") @db.Uuid
+  reason            String?                @db.Text
+  createdAt         DateTime               @default(now()) @map("created_at") @db.Timestamptz
+
+  loanApplication LoanApplication @relation(fields: [loanApplicationId], references: [id], onDelete: Cascade)
+
+  @@index([loanApplicationId, createdAt], map: "idx_app_status_logs_app_time")
+  @@map("application_status_logs")
+}
+
+model MigrantWorker {
+  id                String          @id @default(uuid()) @db.Uuid
+  loanApplicationId String          @unique @map("loan_application_id") @db.Uuid
+  loanApplication   LoanApplication @relation(fields: [loanApplicationId], references: [id], onDelete: Cascade)
+
+  // Civil & Identity Data
+  nik              String        @unique @db.VarChar(16)
+  fullName         String        @map("full_name") @db.VarChar(150)
+  birthPlace       String        @map("birth_place") @db.VarChar(100)
+  birthDate        DateTime      @map("birth_date") @db.Date
+  gender           Gender
+  motherMaidenName String        @map("mother_maiden_name") @db.VarChar(150)
+  kkNumber         String        @map("kk_number") @db.VarChar(16)
+  npwp             String?       @db.VarChar(16)
+  maritalStatus    MaritalStatus @map("marital_status")
+  spouseNik        String?       @map("spouse_nik") @db.VarChar(16)
+  spouseName       String?       @map("spouse_name") @db.VarChar(150)
+  phoneNumber      String        @map("phone_number") @db.VarChar(20)
+  ktpAddress       String        @map("ktp_address") @db.Text
+
+  // SISKOP2MI & Regulatory Data
+  siskop2miId    String    @unique @map("siskop2mi_id") @db.VarChar(50)
+  bp3miRecNumber String?   @map("bp3mi_rec_number") @db.VarChar(100)
+  bp3miRecDate   DateTime? @map("bp3mi_rec_date") @db.Date
+  bpjsTkNumber   String?   @map("bpjs_tk_number") @db.VarChar(30)
+
+  // Placement & Employment Data
+  p3miCompanyId          String     @map("p3mi_company_id") @db.Uuid
+  p3miAgency             P3miAgency @relation(fields: [p3miCompanyId], references: [id])
+  placementContractNo    String     @map("placement_contract_no") @db.VarChar(100)
+  jobContractNo          String     @map("job_contract_no") @db.VarChar(100)
+  destinationCountry     String     @map("destination_country") @db.Char(2)
+  employerName           String     @map("employer_name") @db.VarChar(150)
+  jobSector              JobSector  @map("job_sector")
+  jobRole                String     @map("job_role") @db.VarChar(100)
+  contractDurationMonths Int        @map("contract_duration_months")
+  monthlySalaryForeign   Decimal    @map("monthly_salary_foreign") @db.Decimal(15, 2)
+  salaryCurrency         String     @map("salary_currency") @db.Char(3)
+
+  // Travel & Immigration Data
+  passportNumber     String?   @unique @map("passport_number") @db.VarChar(20)
+  passportExpiryDate DateTime? @map("passport_expiry_date") @db.Date
+  visaNumber         String?   @map("visa_number") @db.VarChar(50)
+
+  // Emergency Contact
+  emergencyContactName  String            @map("emergency_contact_name") @db.VarChar(150)
+  emergencyContactRel   EmergencyRelation @map("emergency_contact_rel")
+  emergencyContactPhone String            @map("emergency_contact_phone") @db.VarChar(20)
+
+  // Relations
+  documents MigrantDocument[]
+  costItems PlacementCostItem[]
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@index([nik])
+  @@index([siskop2miId])
+  @@index([p3miCompanyId])
+  @@map("cpmi_profiles")
+}
+
+model MigrantDocument {
+  id                 String             @id @default(uuid()) @db.Uuid
+  migrantWorkerId    String             @map("migrant_worker_id") @db.Uuid
+  documentType       DocumentType       @map("document_type")
+  documentNumber     String?            @map("document_number") @db.VarChar(100)
+  fileUrl            String             @map("file_url") @db.Text
+  mimeType           String             @map("mime_type") @db.VarChar(50)
+  fileSizeBytes      Int                @map("file_size_bytes")
+  ocrExtractedData   Json?              @map("ocr_extracted_data") @db.JsonB
+  verificationStatus VerificationStatus @default(PENDING) @map("verification_status")
+  rejectionReason    String?            @map("rejection_reason") @db.Text
+  verifiedBy         String?            @map("verified_by") @db.Uuid
+  verifiedAt         DateTime?          @map("verified_at") @db.Timestamptz
+  expiresAt          DateTime?          @map("expires_at") @db.Date
+
+  migrantWorker MigrantWorker @relation(fields: [migrantWorkerId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@unique([migrantWorkerId, documentType])
+  @@index([migrantWorkerId])
+  @@map("cpmi_documents")
+}
+
+model PlacementCostItem {
+  id              String       @id @default(uuid()) @db.Uuid
+  migrantWorkerId String       @map("migrant_worker_id") @db.Uuid
+  category        CostCategory
+  description     String       @db.VarChar(255)
+  amountIdr       Decimal      @map("amount_idr") @db.Decimal(15, 2)
+  isVerified      Boolean      @default(false) @map("is_verified")
+  receiptDocId    String?      @map("receipt_doc_id") @db.Uuid
+
+  migrantWorker MigrantWorker @relation(fields: [migrantWorkerId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@index([migrantWorkerId])
+  @@map("cpmi_cost_structures")
+}
+
+// ============================================================================
+// 6. Product Configuration & Versioning (PDL Parameter Matrix)
+// ============================================================================
+
+enum ProductVersionStatus {
+  DRAFT
+  PENDING_COMPLIANCE
+  ACTIVE
+  SUPERSEDED
+  INACTIVE
+}
+
+enum PlafondMode {
+  RANGE
+  FIXED_TIERS
+}
+
+enum InterestCalculationMethod {
+  FLAT_MONTHLY
+  EFFECTIVE_ANNUM
+}
+
+enum CorporateGuaranteeType {
+  FULL_P3MI_AVALIS
+  REFERRAL_ONLY
+  PENDING_CONFIRM
+  NONE
+}
+
+enum InsurancePricingMode {
+  NONE
+  AGE_BANDED_TABLE
+  FLAT_PERCENTAGE
+}
+
+model Product {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String?  @map("tenant_id") @db.Uuid
+  code               String   @unique @db.VarChar(64)
+  name               String   @db.VarChar(128)
+  destinationCountry String   @map("destination_country") @db.Char(2)
+  isActive           Boolean  @default(true) @map("is_active")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz()
+
+  tenant   Tenant?          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  versions ProductVersion[]
+
+  @@index([destinationCountry, isActive], map: "idx_products_country_active")
+  @@map("products")
+}
+
+model ProductVersion {
+  id            String               @id @default(uuid()) @db.Uuid
+  productId     String               @map("product_id") @db.Uuid
+  versionNumber Int                  @map("version_number")
+  status        ProductVersionStatus @default(DRAFT)
+  effectiveFrom DateTime             @map("effective_from") @db.Timestamptz()
+  effectiveTo   DateTime?            @map("effective_to") @db.Timestamptz()
+
+  // Plafond & Reference Case
+  plafondMode      PlafondMode @default(RANGE) @map("plafond_mode")
+  minPlafond       Decimal     @map("min_plafond") @db.Decimal(18, 2)
+  maxPlafond       Decimal     @map("max_plafond") @db.Decimal(18, 2)
+  referencePlafond Decimal?    @map("reference_plafond") @db.Decimal(18, 2)
+
+  // Tenor & Grace Period (0, 3, or 12 months)
+  totalTenorMonths     Int @map("total_tenor_months")
+  gracePeriodMonths    Int @default(0) @map("grace_period_months")
+  principalInstalments Int @map("principal_instalments")
+
+  // Interest & Fees
+  interestMethod      InterestCalculationMethod @default(FLAT_MONTHLY) @map("interest_method")
+  interestRateMonthly Decimal                   @map("interest_rate_monthly") @db.Decimal(5, 2)
+  interestRateAnnual  Decimal                   @map("interest_rate_annual") @db.Decimal(5, 2)
+  adminFeePct         Decimal                   @map("admin_fee_pct") @db.Decimal(5, 2)
+  provisiAmount       Decimal                   @default(0.00) @map("provisi_amount") @db.Decimal(18, 2)
+
+  // Insurance (Rp 0 in current simulation; age-banded schedule in JSONB)
+  insurancePricingMode InsurancePricingMode @default(NONE) @map("insurance_pricing_mode")
+  insuranceFlatAmount  Decimal              @default(0.00) @map("insurance_flat_amount") @db.Decimal(18, 2)
+  insuranceSchedule    Json?                @map("insurance_schedule") @db.JsonB
+
+  // Currency & Settlement
+  instalmentCurrency String  @default("IDR") @map("instalment_currency") @db.Char(3)
+  settlementCurrency String  @default("IDR") @map("settlement_currency") @db.Char(3)
+  requiresFxConvert  Boolean @default(false) @map("requires_fx_convert")
+
+  // Corporate Guarantee & Partner Collection Fee
+  guaranteeType           CorporateGuaranteeType @default(NONE) @map("guarantee_type")
+  guaranteeCoveragePct    Decimal                @default(0.00) @map("guarantee_coverage_pct") @db.Decimal(5, 2)
+  avalisTriggerDpd        Int?                   @map("avalis_trigger_dpd")
+  partnerCollectionFeeIdr Decimal                @default(0.00) @map("partner_collection_fee_idr") @db.Decimal(18, 2)
+  partnerCollectionPayee  String?                @map("partner_collection_payee") @db.VarChar(32)
+
+  // Late Penalty
+  latePenaltyDailyPct   Decimal? @map("late_penalty_daily_pct") @db.Decimal(5, 2)
+  latePenaltyMonthlyPct Decimal? @map("late_penalty_monthly_pct") @db.Decimal(5, 2)
+  latePenaltyPolicyRef  String?  @map("late_penalty_policy_ref") @db.VarChar(64)
+
+  // Governance / Compliance Sign-off (required for 36M / 48M activation)
+  approvedById      String?   @map("approved_by_id") @db.Uuid
+  approvedAt        DateTime? @map("approved_at") @db.Timestamptz()
+  complianceRemarks String?   @map("compliance_remarks") @db.Text
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz()
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz()
+
+  product          Product              @relation(fields: [productId], references: [id], onDelete: Restrict)
+  plafondTiers     ProductPlafondTier[]
+  loanApplications LoanApplication[]
+
+  @@unique([productId, versionNumber])
+  @@index([productId, status, effectiveFrom], map: "idx_product_versions_lookup")
+  @@map("product_versions")
+}
+
+model ProductPlafondTier {
+  id               String  @id @default(uuid()) @db.Uuid
+  productVersionId String  @map("product_version_id") @db.Uuid
+  plafondAmount    Decimal @map("plafond_amount") @db.Decimal(18, 2)
+  cashbackAmount   Decimal @default(0.00) @map("cashback_amount") @db.Decimal(18, 2)
+
+  productVersion ProductVersion @relation(fields: [productVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([productVersionId, plafondAmount])
+  @@map("product_plafond_tiers")
+}
